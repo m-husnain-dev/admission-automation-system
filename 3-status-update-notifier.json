@@ -1,0 +1,125 @@
+{
+  "name": "Admission — Status Update Notifier",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "hours", "hoursInterval": 1 }]
+        }
+      },
+      "id": "n1-schedule",
+      "name": "Every Hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-900, 300]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "PUT_YOUR_SHEET_ID_HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Applications"
+        },
+        "options": {}
+      },
+      "id": "n2-read-apps",
+      "name": "Read Applications",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [-680, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "PUT_YOUR_CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const apps = $('Read Applications').all().map(i => i.json);\n\nconst out = [];\nfor (const app of apps) {\n  const status = String(app.status || '').trim();\n  const notified = String(app.notified || '').toUpperCase().trim();\n  const contactEmail = String(app.contact_email || '').trim();\n\n  const isFinalStatus = status === 'Accepted' || status === 'Rejected';\n  if (!isFinalStatus) continue;\n  if (notified === 'TRUE') continue;\n  if (!contactEmail) continue;\n\n  out.push({\n    json: {\n      application_id: app.application_id,\n      student_name: app.student_name || 'Applicant',\n      contact_email: contactEmail,\n      status\n    }\n  });\n}\nreturn out;"
+      },
+      "id": "n3-filter-status",
+      "name": "Filter Status Changes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-460, 300]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.contact_email }}",
+        "subject": "=Admission Update — Application {{ $json.status }}",
+        "emailType": "html",
+        "message": "=<div style=\"font-family:Arial,sans-serif;color:#222;line-height:1.5;\"><h2 style=\"color:#1a73e8;\">Application Status Update</h2><p>Hello {{ $json.student_name }},</p><p>Your admission application status has been updated to: <strong>{{ $json.status }}</strong>.</p><p>If you have any questions, feel free to reach out to our admissions office.</p><p>Best regards,<br/>The Admissions Team</p></div>",
+        "options": {}
+      },
+      "id": "n4-send-email",
+      "name": "Send Status Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [-240, 300],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "PUT_YOUR_CREDENTIAL_ID",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "PUT_YOUR_SHEET_ID_HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Applications"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "application_id": "={{ $('Filter Status Changes').item.json.application_id }}",
+            "notified": "TRUE"
+          },
+          "matchingColumns": ["application_id"]
+        },
+        "options": {}
+      },
+      "id": "n5-mark-notified",
+      "name": "Mark Notified",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [-20, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "PUT_YOUR_CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every Hour": {
+      "main": [[{ "node": "Read Applications", "type": "main", "index": 0 }]]
+    },
+    "Read Applications": {
+      "main": [[{ "node": "Filter Status Changes", "type": "main", "index": 0 }]]
+    },
+    "Filter Status Changes": {
+      "main": [[{ "node": "Send Status Email", "type": "main", "index": 0 }]]
+    },
+    "Send Status Email": {
+      "main": [[{ "node": "Mark Notified", "type": "main", "index": 0 }]]
+    }
+  },
+  "pinData": {},
+  "settings": { "executionOrder": "v1" }
+}

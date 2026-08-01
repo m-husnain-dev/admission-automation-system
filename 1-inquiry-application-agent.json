@@ -1,0 +1,279 @@
+{
+  "name": "Admission — Inquiry & Application Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "admission-inquiry",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "n1-webhook",
+      "name": "Inquiry Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-1120, 300]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "PUT_YOUR_SHEET_ID_HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Conversations"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "session_id",
+              "lookupValue": "={{ $json.body.session_id }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "n2-read-convo",
+      "name": "Read Conversation History",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [-900, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "PUT_YOUR_CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "PUT_YOUR_SHEET_ID_HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "FAQ"
+        },
+        "options": {}
+      },
+      "id": "n3-read-faq",
+      "name": "Read FAQ Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [-900, 480],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "PUT_YOUR_CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const webhookData = $('Inquiry Webhook').first().json.body || {};\nconst sessionId = String(webhookData.session_id || '').trim();\nconst studentName = String(webhookData.student_name || '').trim();\nconst contactEmail = String(webhookData.contact_email || '').trim();\nconst userMessage = String(webhookData.message || '').trim();\n\n// Existing conversation history (if any)\nconst convoRows = $('Read Conversation History').all();\nlet history = [];\nif (convoRows.length > 0) {\n  const raw = convoRows[0].json.history_json || '[]';\n  try { history = JSON.parse(raw); } catch (e) { history = []; }\n}\n\n// FAQ data as context\nconst faqRows = $('Read FAQ Sheet').all();\nconst faqText = faqRows\n  .map(r => `Q: ${r.json.question}\\nA: ${r.json.answer}`)\n  .join('\\n\\n');\n\nconst systemPrompt = `You are an admissions assistant for a university. Answer questions about programs, fees, and deadlines using the FAQ data below. If the student wants to apply, collect ALL of these fields conversationally, one or two at a time: full name, CNIC, program of interest, contact email, and education background. Once ALL fields are collected, output them at the very end of your reply on their own line in this exact format (nothing else on that line):\nAPPLICATION_JSON:{\"student_name\":\"...\",\"cnic\":\"...\",\"program\":\"...\",\"contact_email\":\"...\",\"education\":\"...\"}\nStay strictly on admissions topics — politely redirect if asked anything unrelated.\n\nFAQ DATA:\n${faqText}`;\n\nconst messages = [{ role: 'system', content: systemPrompt }];\nfor (const turn of history) {\n  messages.push({ role: 'user', content: turn.user });\n  messages.push({ role: 'assistant', content: turn.assistant });\n}\nmessages.push({ role: 'user', content: userMessage });\n\nreturn [{\n  json: {\n    sessionId,\n    studentName,\n    contactEmail,\n    userMessage,\n    history,\n    messages\n  }\n}];"
+      },
+      "id": "n4-build-prompt",
+      "name": "Build Prompt & Memory",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-680, 380]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer PUT_YOUR_GROQ_API_KEY_HERE"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: \"llama-3.3-70b-versatile\", messages: $json.messages }) }}",
+        "options": {}
+      },
+      "id": "n5-groq-call",
+      "name": "Call Groq (Generate Reply)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-460, 380]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $('Build Prompt & Memory').first().json;\nconst apiResponse = $json;\nconst rawReply = apiResponse.choices?.[0]?.message?.content || '';\n\nlet cleanReply = rawReply;\nlet applicationData = null;\n\nconst marker = 'APPLICATION_JSON:';\nconst idx = rawReply.indexOf(marker);\nif (idx !== -1) {\n  cleanReply = rawReply.substring(0, idx).trim();\n  const jsonPart = rawReply.substring(idx + marker.length).trim();\n  try {\n    applicationData = JSON.parse(jsonPart);\n  } catch (e) {\n    applicationData = null;\n  }\n}\n\nconst updatedHistory = [...input.history, { user: input.userMessage, assistant: cleanReply }];\n\nreturn [{\n  json: {\n    sessionId: input.sessionId,\n    contactEmail: input.contactEmail,\n    replyText: cleanReply,\n    applicationData,\n    updatedHistoryJson: JSON.stringify(updatedHistory)\n  }\n}];"
+      },
+      "id": "n6-parse-reply",
+      "name": "Parse Reply & Extract Application",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-240, 380]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "PUT_YOUR_SHEET_ID_HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Conversations"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "session_id": "={{ $json.sessionId }}",
+            "history_json": "={{ $json.updatedHistoryJson }}"
+          },
+          "matchingColumns": ["session_id"]
+        },
+        "options": {}
+      },
+      "id": "n7-save-convo",
+      "name": "Save Conversation History",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [-20, 460],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "PUT_YOUR_CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.applicationData }}",
+              "rightValue": "",
+              "operator": {
+                "type": "object",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "n8-if-complete",
+      "name": "IF Application Complete",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [-20, 300]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "PUT_YOUR_SHEET_ID_HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Applications"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "application_id": "={{ $json.sessionId }}-{{ Date.now() }}",
+            "student_name": "={{ $json.applicationData.student_name }}",
+            "cnic": "={{ $json.applicationData.cnic }}",
+            "program": "={{ $json.applicationData.program }}",
+            "contact_email": "={{ $json.applicationData.contact_email }}",
+            "education": "={{ $json.applicationData.education }}",
+            "status": "Received",
+            "documents_sent": "FALSE",
+            "notified": "FALSE"
+          }
+        },
+        "options": {}
+      },
+      "id": "n9-save-application",
+      "name": "Save Application",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [200, 220],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "PUT_YOUR_CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { reply: $('Parse Reply & Extract Application').first().json.replyText } }}",
+        "options": {}
+      },
+      "id": "n10-respond",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [420, 380]
+    }
+  ],
+  "connections": {
+    "Inquiry Webhook": {
+      "main": [[{ "node": "Read Conversation History", "type": "main", "index": 0 }]]
+    },
+    "Read Conversation History": {
+      "main": [[{ "node": "Read FAQ Sheet", "type": "main", "index": 0 }]]
+    },
+    "Read FAQ Sheet": {
+      "main": [[{ "node": "Build Prompt & Memory", "type": "main", "index": 0 }]]
+    },
+    "Build Prompt & Memory": {
+      "main": [[{ "node": "Call Groq (Generate Reply)", "type": "main", "index": 0 }]]
+    },
+    "Call Groq (Generate Reply)": {
+      "main": [[{ "node": "Parse Reply & Extract Application", "type": "main", "index": 0 }]]
+    },
+    "Parse Reply & Extract Application": {
+      "main": [[
+        { "node": "Save Conversation History", "type": "main", "index": 0 },
+        { "node": "IF Application Complete", "type": "main", "index": 0 }
+      ]]
+    },
+    "IF Application Complete": {
+      "main": [
+        [{ "node": "Save Application", "type": "main", "index": 0 }],
+        [{ "node": "Respond to Webhook", "type": "main", "index": 0 }]
+      ]
+    },
+    "Save Application": {
+      "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]]
+    }
+  },
+  "pinData": {},
+  "settings": { "executionOrder": "v1" }
+}

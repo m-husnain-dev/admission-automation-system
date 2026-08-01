@@ -1,0 +1,155 @@
+{
+  "name": "Admission — Document Checklist Sender",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "minutes", "minutesInterval": 30 }]
+        }
+      },
+      "id": "n1-schedule",
+      "name": "Every 30 Minutes",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-900, 300]
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "PUT_YOUR_SHEET_ID_HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Applications"
+        },
+        "options": {}
+      },
+      "id": "n2-read-apps",
+      "name": "Read Applications",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [-680, 300],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "PUT_YOUR_CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "PUT_YOUR_SHEET_ID_HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Documents"
+        },
+        "options": {}
+      },
+      "id": "n3-read-docs",
+      "name": "Read Documents Requirements",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [-680, 480],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "PUT_YOUR_CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const apps = $('Read Applications').all().map(i => i.json);\nconst docs = $('Read Documents Requirements').all().map(i => i.json);\n\nconst docMap = {};\nfor (const d of docs) {\n  docMap[String(d.program || '').toLowerCase().trim()] = d.required_documents || '';\n}\n\nconst pending = apps.filter(a => {\n  const sent = String(a.documents_sent || '').toUpperCase().trim();\n  return sent !== 'TRUE';\n});\n\nconst out = [];\nfor (const app of pending) {\n  const contactEmail = String(app.contact_email || '').trim();\n  if (!contactEmail) continue;\n  const program = String(app.program || '').toLowerCase().trim();\n  const requiredDocs = docMap[program] || 'Please contact admissions for the document list for your program.';\n\n  out.push({\n    json: {\n      application_id: app.application_id,\n      student_name: app.student_name || 'Applicant',\n      contact_email: contactEmail,\n      required_docs: requiredDocs\n    }\n  });\n}\nreturn out;"
+      },
+      "id": "n4-build-list",
+      "name": "Build Pending List",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-460, 380]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.contact_email }}",
+        "subject": "Admission — Required Documents",
+        "emailType": "html",
+        "message": "=<div style=\"font-family:Arial,sans-serif;color:#222;line-height:1.5;\"><h2 style=\"color:#1a73e8;\">Document Checklist</h2><p>Hello {{ $json.student_name }},</p><p>Thank you for your application. Please submit the following documents to complete your admission process:</p><p>{{ $json.required_docs }}</p><p>Best regards,<br/>The Admissions Team</p></div>",
+        "options": {}
+      },
+      "id": "n5-send-email",
+      "name": "Send Document Checklist Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [-240, 380],
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "PUT_YOUR_CREDENTIAL_ID",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "list",
+          "value": "PUT_YOUR_SHEET_ID_HERE"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Applications"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "application_id": "={{ $('Build Pending List').item.json.application_id }}",
+            "documents_sent": "TRUE"
+          },
+          "matchingColumns": ["application_id"]
+        },
+        "options": {}
+      },
+      "id": "n6-mark-sent",
+      "name": "Mark Documents Sent",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [-20, 380],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "PUT_YOUR_CREDENTIAL_ID",
+          "name": "Google Sheets account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Every 30 Minutes": {
+      "main": [[{ "node": "Read Applications", "type": "main", "index": 0 }]]
+    },
+    "Read Applications": {
+      "main": [[{ "node": "Read Documents Requirements", "type": "main", "index": 0 }]]
+    },
+    "Read Documents Requirements": {
+      "main": [[{ "node": "Build Pending List", "type": "main", "index": 0 }]]
+    },
+    "Build Pending List": {
+      "main": [[{ "node": "Send Document Checklist Email", "type": "main", "index": 0 }]]
+    },
+    "Send Document Checklist Email": {
+      "main": [[{ "node": "Mark Documents Sent", "type": "main", "index": 0 }]]
+    }
+  },
+  "pinData": {},
+  "settings": { "executionOrder": "v1" }
+}
